@@ -1,115 +1,154 @@
-/* Ember Clash — particles.js
- * Hit sparks, block sparks, landing dust, and the screen shake that sells
- * a heavy hit. All particles are plain canvas shapes, no images. */
-const Particles = {
-  list: [],
-  shakeTime: 0,
-  shakeMag: 0,
+// Ember Clash — sparks, dust, embers, screen shake, damage numbers.
+(function () {
+  'use strict';
+  var CFG = window.EMBER_CONFIG;
 
-  spawnHitSpark: function spawnHitSpark(x, y, heavy, color) {
-    const count = heavy ? 22 : 12;
-    for (let i = 0; i < count; i++) {
-      const angle = (i / count) * Math.PI * 2 + Math.random() * 0.5;
-      const speed = heavy ? 260 + Math.random() * 320 : 160 + Math.random() * 220;
-      Particles.list.push({
-        kind: 'spark', x: x, y: y,
-        vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed - 60,
-        life: heavy ? 0.38 : 0.26, maxLife: heavy ? 0.38 : 0.26,
-        size: heavy ? 5 + Math.random() * 4 : 3 + Math.random() * 3,
-        color: i % 3 === 0 ? '#ffffff' : (i % 3 === 1 ? color : '#ffd23e')
+  // Seeded RNG so staged screenshots are byte-for-byte reproducible.
+  function mulberry32(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function makeParticles() {
+    return {
+      sparks: [],   // {x,y,vx,vy,life,maxLife,color,size}
+      dust: [],     // {x,y,vx,vy,life,maxLife,size}
+      numbers: [],  // {x,y,vy,life,text,color}
+      embers: [],   // ambient drifting embers {x,y,vy,vx,size,phase}
+      shake: 0,
+      rng: mulberry32(1337)
+    };
+  }
+
+  function seedEmbers(p, seed) {
+    var rng = mulberry32(seed);
+    p.embers = [];
+    for (var i = 0; i < CFG.emberCount; i++) {
+      p.embers.push({
+        x: rng() * CFG.width, y: rng() * CFG.height,
+        vy: -(8 + rng() * 22), vx: (rng() - 0.5) * 12,
+        size: 1.5 + rng() * 2.5, phase: rng() * Math.PI * 2
       });
     }
-    Particles.list.push({
-      kind: 'flash', x: x, y: y, vx: 0, vy: 0,
-      life: 0.12, maxLife: 0.12, size: heavy ? 26 : 18, color: '#fff7d6'
-    });
-  },
+  }
 
-  spawnBlockSpark: function spawnBlockSpark(x, y) {
-    for (let i = 0; i < 10; i++) {
-      const angle = -Math.PI / 2 + (Math.random() - 0.5) * 2.2;
-      const speed = 140 + Math.random() * 180;
-      Particles.list.push({
-        kind: 'spark', x: x, y: y,
-        vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
-        life: 0.22, maxLife: 0.22, size: 3 + Math.random() * 2,
-        color: i % 2 === 0 ? '#bfefff' : '#ffffff'
+  // Big starburst impact spark with radiating lines at the contact point.
+  function burst(p, x, y, color, power) {
+    var n = 10 + Math.floor(power * 10);
+    for (var i = 0; i < n; i++) {
+      var a = (i / n) * Math.PI * 2 + p.rng() * 0.5;
+      var sp = (140 + p.rng() * 260) * power;
+      p.sparks.push({
+        x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        life: 0.28 + p.rng() * 0.2, maxLife: 0.48,
+        color: color, size: 2 + p.rng() * 3
       });
     }
-    Particles.list.push({
-      kind: 'ring', x: x, y: y, vx: 0, vy: 0,
-      life: 0.22, maxLife: 0.22, size: 10, color: '#9fe8ff'
-    });
-  },
+    p.sparks.push({ x: x, y: y, vx: 0, vy: 0, life: 0.16, maxLife: 0.16, color: '#ffffff', size: 14 * power, core: true });
+  }
 
-  spawnDust: function spawnDust(x, y) {
-    for (let i = 0; i < 7; i++) {
-      Particles.list.push({
-        kind: 'dust', x: x + (Math.random() - 0.5) * 46, y: y - 4,
-        vx: (Math.random() - 0.5) * 90, vy: -20 - Math.random() * 40,
-        life: 0.45, maxLife: 0.45, size: 6 + Math.random() * 7,
-        color: '#8d7f9e'
+  function dust(p, x, y, count) {
+    for (var i = 0; i < count; i++) {
+      p.dust.push({
+        x: x + (p.rng() - 0.5) * 30, y: y - p.rng() * 4,
+        vx: (p.rng() - 0.5) * 90, vy: -(10 + p.rng() * 40),
+        life: 0.4 + p.rng() * 0.3, maxLife: 0.7, size: 5 + p.rng() * 8
       });
     }
-  },
+  }
 
-  addShake: function addShake(mag) {
-    Particles.shakeMag = Math.max(Particles.shakeMag, mag);
-    Particles.shakeTime = 0.22;
-  },
+  function damageNumber(p, x, y, text, color) {
+    p.numbers.push({ x: x, y: y, vy: -70, life: 0.8, maxLife: 0.8, text: text, color: color });
+  }
 
-  update: function updateParticles(dt) {
-    if (Particles.shakeTime > 0) Particles.shakeTime -= dt;
-    else Particles.shakeMag = 0;
-    for (let i = Particles.list.length - 1; i >= 0; i--) {
-      const p = Particles.list[i];
-      p.life -= dt;
-      if (p.life <= 0) {
-        Particles.list.splice(i, 1);
+  function addShake(p, amount) {
+    p.shake = Math.min(16, Math.max(p.shake, amount));
+  }
+
+  function update(p, dt, frozen) {
+    if (!frozen) {
+      p.shake = Math.max(0, p.shake - CFG.shakeDecay * dt);
+      for (var i = p.sparks.length - 1; i >= 0; i--) {
+        var s = p.sparks[i];
+        s.life -= dt;
+        s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 300 * dt;
+        if (s.life <= 0) p.sparks.splice(i, 1);
+      }
+      for (var j = p.dust.length - 1; j >= 0; j--) {
+        var d = p.dust[j];
+        d.life -= dt; d.x += d.vx * dt; d.y += d.vy * dt; d.vy -= 20 * dt;
+        if (d.life <= 0) p.dust.splice(j, 1);
+      }
+      for (var k = p.numbers.length - 1; k >= 0; k--) {
+        var n = p.numbers[k];
+        n.life -= dt; n.y += n.vy * dt;
+        if (n.life <= 0) p.numbers.splice(k, 1);
+      }
+      for (var e = 0; e < p.embers.length; e++) {
+        var em = p.embers[e];
+        em.y += em.vy * dt; em.x += em.vx * dt + Math.sin(em.phase + em.y * 0.02) * 8 * dt;
+        if (em.y < -10) { em.y = CFG.height + 10; em.x = p.rng() * CFG.width; }
+      }
+    }
+  }
+
+  function draw(p, ctx, time) {
+    // Ambient embers drift over the stage.
+    for (var e = 0; e < p.embers.length; e++) {
+      var em = p.embers[e];
+      var tw = 0.35 + 0.35 * Math.sin(time * 2 + em.phase);
+      ctx.fillStyle = 'rgba(255,150,60,' + tw.toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(em.x, em.y, em.size, 0, Math.PI * 2); ctx.fill();
+    }
+    // Dust puffs.
+    for (var j = 0; j < p.dust.length; j++) {
+      var d = p.dust[j];
+      var a = Math.max(0, d.life / d.maxLife) * 0.4;
+      ctx.fillStyle = 'rgba(214,196,170,' + a.toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(d.x, d.y, d.size * (1.6 - d.life / d.maxLife * 0.6), 0, Math.PI * 2); ctx.fill();
+    }
+    // Sparks with radiating lines.
+    for (var i = 0; i < p.sparks.length; i++) {
+      var s = p.sparks[i];
+      var frac = Math.max(0, s.life / s.maxLife);
+      if (s.core) {
+        ctx.fillStyle = 'rgba(255,255,255,' + frac.toFixed(3) + ')';
+        ctx.beginPath(); ctx.arc(s.x, s.y, s.size * frac, 0, Math.PI * 2); ctx.fill();
         continue;
       }
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      if (p.kind === 'spark') p.vy += 500 * dt;
-      if (p.kind === 'dust') { p.vy -= 30 * dt; p.vx *= 0.96; }
+      ctx.strokeStyle = s.color;
+      ctx.globalAlpha = frac;
+      ctx.lineWidth = s.size * 0.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(s.x - s.vx * 0.05, s.y - s.vy * 0.05);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
     }
-  },
-
-  shakeOffset: function shakeOffset() {
-    if (Particles.shakeTime <= 0) return { x: 0, y: 0 };
-    const m = Particles.shakeMag * (Particles.shakeTime / 0.22);
-    return {
-      x: (Math.random() - 0.5) * m * 2,
-      y: (Math.random() - 0.5) * m * 2
-    };
-  },
-
-  draw: function drawParticles(ctx) {
-    for (let i = 0; i < Particles.list.length; i++) {
-      const p = Particles.list[i];
-      const alpha = Math.max(0, p.life / p.maxLife);
-      ctx.globalAlpha = alpha;
-      if (p.kind === 'spark') {
-        ctx.fillStyle = p.color;
-        ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size * 0.5);
-      } else if (p.kind === 'flash') {
-        ctx.fillStyle = p.color;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size * (1.25 - alpha * 0.25), 0, Math.PI * 2);
-        ctx.fill();
-      } else if (p.kind === 'ring') {
-        ctx.strokeStyle = p.color;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size + (1 - alpha) * 42, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (p.kind === 'dust') {
-        ctx.fillStyle = p.color;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size * (0.6 + (1 - alpha) * 0.8), 0, Math.PI * 2);
-        ctx.fill();
-      }
+    // Floating damage numbers.
+    ctx.textAlign = 'center';
+    for (var k = 0; k < p.numbers.length; k++) {
+      var n = p.numbers[k];
+      var na = Math.max(0, n.life / n.maxLife);
+      ctx.globalAlpha = na;
+      ctx.font = '900 26px system-ui, sans-serif';
+      ctx.lineWidth = 5; ctx.strokeStyle = '#1c0f08';
+      ctx.strokeText(n.text, n.x, n.y);
+      ctx.fillStyle = n.color;
+      ctx.fillText(n.text, n.x, n.y);
+      ctx.globalAlpha = 1;
     }
-    ctx.globalAlpha = 1;
   }
-};
+
+  window.EMBER_PARTICLES = {
+    mulberry32: mulberry32, makeParticles: makeParticles, seedEmbers: seedEmbers,
+    burst: burst, dust: dust, damageNumber: damageNumber, addShake: addShake,
+    update: update, draw: draw
+  };
+})();

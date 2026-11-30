@@ -1,83 +1,59 @@
-/* Ember Clash — input.js
- * Keyboard state, the per-player key maps, and a short input buffer so an
- * attack pressed just before recovery ends still comes out. */
-const Input = {
-  keysDown: new Set(),
-  buffers: { p1: null, p2: null },
+// Ember Clash — keyboard input with a small attack buffer so inputs
+// come out when the player means them, even mid-animation.
+(function () {
+  'use strict';
 
-  maps: {
-    p1: {
-      left: 'KeyA', right: 'KeyD', jump: 'KeyW', block: 'KeyS',
-      punch: 'KeyF', kick: 'KeyG'
-    },
-    p2: {
-      left: 'ArrowLeft', right: 'ArrowRight', jump: 'ArrowUp',
-      block: 'ArrowDown', punch: 'KeyK', kick: 'KeyL'
-    }
-  },
+  var P1_KEYS = { left: 'KeyA', right: 'KeyD', up: 'KeyW', down: 'KeyS', punch: 'KeyF', kick: 'KeyG' };
+  var P2_KEYS = { left: 'ArrowLeft', right: 'ArrowRight', up: 'ArrowUp', down: 'ArrowDown', punch: 'KeyK', kick: 'KeyL' };
 
-  handledCodes: [
-    'KeyA', 'KeyD', 'KeyW', 'KeyS', 'KeyF', 'KeyG',
-    'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
-    'KeyK', 'KeyL', 'Enter', 'KeyR', 'KeyM', 'Space'
-  ],
-
-  install: function installInput() {
-    window.addEventListener('keydown', function onKeyDown(event) {
-      if (Input.handledCodes.indexOf(event.code) !== -1) event.preventDefault();
-      if (event.repeat) return;
-      Input.keysDown.add(event.code);
-      Input.recordPress(event.code);
-    });
-    window.addEventListener('keyup', function onKeyUp(event) {
-      Input.keysDown.delete(event.code);
-    });
-    window.addEventListener('blur', function onBlur() {
-      Input.keysDown.clear();
-      Input.buffers.p1 = null;
-      Input.buffers.p2 = null;
-    });
-  },
-
-  recordPress: function recordPress(code) {
-    const now = performance.now() / 1000;
-    const owners = ['p1', 'p2'];
-    for (let i = 0; i < owners.length; i++) {
-      const owner = owners[i];
-      const map = Input.maps[owner];
-      if (code === map.punch) Input.buffers[owner] = { action: 'punch', at: now };
-      if (code === map.kick) Input.buffers[owner] = { action: 'kick', at: now };
-    }
-  },
-
-  isDown: function isDown(code) {
-    return Input.keysDown.has(code);
-  },
-
-  heldDirection: function heldDirection(playerKey) {
-    const map = Input.maps[playerKey];
-    let dir = 0;
-    if (Input.isDown(map.left)) dir -= 1;
-    if (Input.isDown(map.right)) dir += 1;
-    return dir;
-  },
-
-  isBlocking: function isBlocking(playerKey) {
-    return Input.isDown(Input.maps[playerKey].block);
-  },
-
-  wantsJump: function wantsJump(playerKey) {
-    return Input.isDown(Input.maps[playerKey].jump);
-  },
-
-  takeBufferedAttack: function takeBufferedAttack(playerKey, nowSecs) {
-    const buffered = Input.buffers[playerKey];
-    if (!buffered) return null;
-    if (nowSecs - buffered.at > CFG.inputBufferSecs) {
-      Input.buffers[playerKey] = null;
-      return null;
-    }
-    Input.buffers[playerKey] = null;
-    return buffered.action;
+  function makeInput() {
+    var input = {
+      keys: {},
+      buffer: [], // {player, kind, t} — attacks pressed slightly early still land
+      onPress: null, // (code) => void, for Enter / R / M
+      attach: function () {
+        var self = this;
+        window.addEventListener('keydown', function (e) {
+          if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].indexOf(e.code) >= 0) e.preventDefault();
+          if (!e.repeat) {
+            self.keys[e.code] = true;
+            if (e.code === 'Enter' || e.code === 'KeyR' || e.code === 'KeyM') {
+              if (self.onPress) self.onPress(e.code);
+            }
+            if (e.code === P1_KEYS.punch) self.buffer.push({ player: 1, kind: 'punch', t: performance.now() });
+            if (e.code === P1_KEYS.kick) self.buffer.push({ player: 1, kind: 'kick', t: performance.now() });
+            if (e.code === P2_KEYS.punch) self.buffer.push({ player: 2, kind: 'punch', t: performance.now() });
+            if (e.code === P2_KEYS.kick) self.buffer.push({ player: 2, kind: 'kick', t: performance.now() });
+          }
+        });
+        window.addEventListener('keyup', function (e) { self.keys[e.code] = false; });
+        window.addEventListener('blur', function () { self.keys = {}; });
+      },
+      // Read held movement for one player: -1, 0 or 1, plus jump/block flags.
+      readPlayer: function (player) {
+        var k = player === 1 ? P1_KEYS : P2_KEYS;
+        var move = 0;
+        if (this.keys[k.left]) move -= 1;
+        if (this.keys[k.right]) move += 1;
+        return {
+          move: move,
+          jump: !!this.keys[k.up],
+          block: !!this.keys[k.down]
+        };
+      },
+      // Take buffered attacks for a player that are still fresh (< 180 ms).
+      takeAttacks: function (player) {
+        var now = performance.now();
+        var out = [];
+        this.buffer = this.buffer.filter(function (b) {
+          if (b.player === player && now - b.t < 180) { out.push(b.kind); return false; }
+          return now - b.t < 180;
+        });
+        return out;
+      }
+    };
+    return input;
   }
-};
+
+  window.EMBER_INPUT = { makeInput: makeInput };
+})();
